@@ -49,6 +49,19 @@ void startHazard(unsigned long currentTime) {
   Serial.println("⚠️ Braking Detected → Hazard Activated");
 }
 
+
+// Initial startup blink sequence
+void startupBlink() {
+  for (int i = 0; i < 5; i++) {
+    setFlashOutputs(HIGH);
+    delay(20);
+    setFlashOutputs(LOW);
+    delay(100);
+  }
+}
+
+
+
 // ---------------------- Arduino Setup ----------------------
 
 void setup() {
@@ -67,6 +80,8 @@ void setup() {
   pinMode(onboardLedPin, OUTPUT);
 
   setFlashOutputs(LOW);
+
+  startupBlink();
 
   Serial.println("✅ System Ready | MPU6050 OK | Baud: 115200");
 }
