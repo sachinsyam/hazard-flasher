@@ -9,10 +9,10 @@ const int rightIndicatorPin = 4;
 const int onboardLedPin = 13;
 
 // Timing constants
-const int brakeThreshold = -8000;             // Braking threshold (accel raw)
-const unsigned long flashInterval = 150;      // Flash speed in ms
-const unsigned long hazardDuration = 3000;    // How long hazard stays active
-const unsigned long reportInterval = 500;     // Serial report interval (ms)
+const float brakeGThreshold = -0.80;           // Braking threshold in g-force
+const unsigned long flashInterval = 80;        // Flash speed in ms
+const unsigned long hazardDuration = 3000;     // How long hazard stays active
+const unsigned long reportInterval = 500;      // Serial debug interval
 
 // Internal state
 bool hazardActive = false;
@@ -21,80 +21,120 @@ unsigned long hazardStartTime = 0;
 unsigned long lastFlashToggle = 0;
 unsigned long lastReportTime = 0;
 
+// Filtering variables
+float axF = 0, ayF = 0, azF = 0;
+
+// Trigger debounce variables
+int triggerCount = 0;
+const int requiredTriggers = 50; // Number of consecutive triggers to confirm braking
+
+// ---------------------- Helper Functions ----------------------
+
+float filterAccel(float newValue, float &filteredValue, float alpha = 0.2) {
+  filteredValue = filteredValue + alpha * (newValue - filteredValue);
+  return filteredValue;
+}
+
+void setFlashOutputs(bool state) {
+  digitalWrite(leftIndicatorPin, state);
+  digitalWrite(rightIndicatorPin, state);
+  digitalWrite(onboardLedPin, state);
+}
+
+void startHazard(unsigned long currentTime) {
+  hazardActive = true;
+  hazardStartTime = currentTime;
+  lastFlashToggle = currentTime;
+  flashState = false;
+  Serial.println("⚠️ Braking Detected → Hazard Activated");
+}
+
+// ---------------------- Arduino Setup ----------------------
+
 void setup() {
   Serial.begin(115200);
   Wire.begin();
 
   mpu.initialize();
   if (!mpu.testConnection()) {
-    Serial.println("MPU6050 connection failed!");
-    while (1); // Halt
+    Serial.println("❌ ERROR: MPU6050 connection failed!");
+    setFlashOutputs(LOW);
+    while (1); // Stop program
   }
 
   pinMode(leftIndicatorPin, OUTPUT);
   pinMode(rightIndicatorPin, OUTPUT);
   pinMode(onboardLedPin, OUTPUT);
 
-  digitalWrite(leftIndicatorPin, LOW);
-  digitalWrite(rightIndicatorPin, LOW);
-  digitalWrite(onboardLedPin, LOW);
+  setFlashOutputs(LOW);
 
   Serial.println("✅ System Ready | MPU6050 OK | Baud: 115200");
 }
 
+// ---------------------- Main Loop ----------------------
+
 void loop() {
-  int16_t ax, ay, az;
+  int16_t axRaw, ayRaw, azRaw;
   int16_t gx, gy, gz;
-  mpu.getMotion6(&ax, &ay, &az, &gx, &gy, &gz);
+
+  // If sensor breaks connection mid-ride → shut down outputs safely
+  if (!mpu.testConnection()) {
+    Serial.println("❌ ERROR: MPU6050 disconnected! Outputs off.");
+    setFlashOutputs(LOW);
+    hazardActive = false;
+    return;
+  }
+
+  mpu.getMotion6(&axRaw, &ayRaw, &azRaw, &gx, &gy, &gz);
 
   unsigned long currentTime = millis();
 
-  // ✅ Print to Serial Monitor at fixed intervals
+  // Convert raw → g-force (1g = 16384 LSB)
+  float axG = (float)axRaw / 16384.0;
+  float ayG = (float)ayRaw / 16384.0;
+  float azG = (float)azRaw / 16384.0;
+
+  // Apply filtering
+  axG = filterAccel(axG, axF);
+  ayG = filterAccel(ayG, ayF);
+  azG = filterAccel(azG, azF);
+
+  // -------- Serial Debug Output --------
   if (currentTime - lastReportTime >= reportInterval) {
     lastReportTime = currentTime;
-    Serial.print("Accel X: "); Serial.print(ax);
-    Serial.print(" | Y: "); Serial.print(ay);
-    Serial.print(" | Z: "); Serial.print(az);
-    Serial.print(" || Gyro X: "); Serial.print(gx);
-    Serial.print(" | Y: "); Serial.print(gy);
-    Serial.print(" | Z: "); Serial.println(gz);
+    Serial.print("aX: "); Serial.print(axG, 3);
+    Serial.print(" | aY: "); Serial.print(ayG, 3);
+    Serial.print(" | aZ: "); Serial.print(azG, 3);
+    Serial.print(" || TriggerCount: "); Serial.println(triggerCount);
   }
 
-  // ✅ Detect braking
-  if (!hazardActive && (az < brakeThreshold || ax < brakeThreshold)) {
-    hazardActive = true;
-    hazardStartTime = currentTime;
-    lastFlashToggle = currentTime;
-    flashState = false;
-    Serial.println("⚠️ Braking Detected → Hazard Activated");
-    Serial.print("Accel X: "); Serial.print(ax);
-    Serial.print(" | Y: "); Serial.print(ay);
-    Serial.print(" | Z: "); Serial.print(az);
-    Serial.print(" || Gyro X: "); Serial.print(gx);
-    Serial.print(" | Y: "); Serial.print(gy);
-    Serial.print(" | Z: "); Serial.println(gz);
+  // -------- Braking Detection with Debounce --------
+  if (axG < brakeGThreshold || azG < brakeGThreshold) {
+    triggerCount++;
+  } else {
+    triggerCount = 0;
   }
 
-  // ✅ Handle hazard flashing
+  if (!hazardActive && triggerCount >= requiredTriggers) {
+    startHazard(currentTime);
+  }
+
+  // -------- Hazard Flashing Logic --------
   if (hazardActive) {
     if (currentTime - hazardStartTime < hazardDuration) {
+
       if (currentTime - lastFlashToggle >= flashInterval) {
         flashState = !flashState;
         lastFlashToggle = currentTime;
-
-        // Alternate flash left/right
-        digitalWrite(leftIndicatorPin, flashState ? HIGH : LOW);
-        digitalWrite(rightIndicatorPin, flashState ? HIGH : LOW);
-        digitalWrite(onboardLedPin, flashState ? HIGH : LOW); // Onboard confirmation
+        setFlashOutputs(flashState ? HIGH : LOW);
       }
+
     } else {
-      digitalWrite(leftIndicatorPin, LOW);
-      digitalWrite(rightIndicatorPin, LOW);
-      digitalWrite(onboardLedPin, LOW);
+      setFlashOutputs(LOW);
       hazardActive = false;
       Serial.println("✅ Hazard Deactivated");
     }
   }
 
-  // No delay — loop runs continuously
+  // No delay – loop runs at max speed
 }
