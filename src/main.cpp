@@ -4,15 +4,15 @@
 MPU6050 mpu;
 
 // Pins
-const int leftIndicatorPin = 3;
-const int rightIndicatorPin = 4;
-const int onboardLedPin = 13;
+const uint8_t leftIndicatorPin = 3;
+const uint8_t rightIndicatorPin = 4;
+const uint8_t onboardLedPin = 13;
 
 // Timing constants
-const float brakeGThreshold = -0.80;           // Braking threshold in g-force
-const unsigned long flashInterval = 80;        // Flash speed in ms
-const unsigned long hazardDuration = 3000;     // How long hazard stays active
-const unsigned long reportInterval = 500;      // Serial debug interval
+const float brakeGThreshold = -0.5;
+const uint16_t flashInterval = 80;
+const uint16_t hazardDuration = 3000;
+const uint16_t reportInterval = 500;
 
 // Internal state
 bool hazardActive = false;
@@ -25,54 +25,52 @@ unsigned long lastReportTime = 0;
 float axF = 0, ayF = 0, azF = 0;
 
 // Trigger debounce variables
-int triggerCount = 0;
-const int requiredTriggers = 50; // Number of consecutive triggers to confirm braking
+uint8_t triggerCount = 0;
+const uint8_t requiredTriggers = 30;
 
-// ---------------------- Helper Functions ----------------------
-
-float filterAccel(float newValue, float &filteredValue, float alpha = 0.2) {
-  filteredValue = filteredValue + alpha * (newValue - filteredValue);
-  return filteredValue;
+// ---------------------- Faster Filtering ----------------------
+inline float filterAccel(float newValue, float &f, const float alpha = 0.2f) {
+  f = f + alpha * (newValue - f);
+  return f;
 }
 
-void setFlashOutputs(bool state) {
+// ---------------------- Output Helper ----------------------
+inline void setFlashOutputs(bool state) {
   digitalWrite(leftIndicatorPin, state);
   digitalWrite(rightIndicatorPin, state);
   digitalWrite(onboardLedPin, state);
 }
 
-void startHazard(unsigned long currentTime) {
+// ---------------------- Activate Hazard ----------------------
+inline void startHazard(unsigned long now) {
   hazardActive = true;
-  hazardStartTime = currentTime;
-  lastFlashToggle = currentTime;
+  hazardStartTime = now;
+  lastFlashToggle = now;
   flashState = false;
-  Serial.println("⚠️ Braking Detected → Hazard Activated");
+
+ // Serial.println("⚠️ Braking Detected → Hazard Activated");
 }
 
-
-// Initial startup blink sequence
+// ---------------------- Startup Blink ----------------------
 void startupBlink() {
-  for (int i = 0; i < 5; i++) {
+  for (uint8_t i = 0; i < 2; i++) {
     setFlashOutputs(HIGH);
-    delay(20);
+    delay(100);
     setFlashOutputs(LOW);
     delay(100);
   }
 }
 
-
-
-// ---------------------- Arduino Setup ----------------------
-
+// ---------------------- Setup ----------------------
 void setup() {
   Serial.begin(115200);
   Wire.begin();
 
   mpu.initialize();
   if (!mpu.testConnection()) {
-    Serial.println("❌ ERROR: MPU6050 connection failed!");
+  //  Serial.println("❌ ERROR: MPU6050 connection failed!");
     setFlashOutputs(LOW);
-    while (1); // Stop program
+    while (1);
   }
 
   pinMode(leftIndicatorPin, OUTPUT);
@@ -83,73 +81,69 @@ void setup() {
 
   startupBlink();
 
-  Serial.println("✅ System Ready | MPU6050 OK | Baud: 115200");
+//  Serial.println("✅ System Ready | MPU6050 OK | Baud: 115200");
 }
 
 // ---------------------- Main Loop ----------------------
-
 void loop() {
   int16_t axRaw, ayRaw, azRaw;
   int16_t gx, gy, gz;
 
-  // If sensor breaks connection mid-ride → shut down outputs safely
+  // If sensor is unplugged mid-ride, disable for safety
   if (!mpu.testConnection()) {
-    Serial.println("❌ ERROR: MPU6050 disconnected! Outputs off.");
+ //   Serial.println("❌ ERROR: MPU6050 disconnected! Outputs off.");
     setFlashOutputs(LOW);
     hazardActive = false;
     return;
   }
 
+  // Fast burst-read of all 6 motion values
   mpu.getMotion6(&axRaw, &ayRaw, &azRaw, &gx, &gy, &gz);
 
-  unsigned long currentTime = millis();
+  unsigned long now = millis();
 
-  // Convert raw → g-force (1g = 16384 LSB)
-  float axG = (float)axRaw / 16384.0;
-  float ayG = (float)ayRaw / 16384.0;
-  float azG = (float)azRaw / 16384.0;
+  // Convert to g-force
+  float axG = axRaw * 0.00006103515625f;  // (1/16384)
+  float ayG = ayRaw * 0.00006103515625f;
+  float azG = azRaw * 0.00006103515625f;
 
-  // Apply filtering
+  // Apply low-pass filtering (fast)
   axG = filterAccel(axG, axF);
   ayG = filterAccel(ayG, ayF);
   azG = filterAccel(azG, azF);
 
-  // -------- Serial Debug Output --------
-  if (currentTime - lastReportTime >= reportInterval) {
-    lastReportTime = currentTime;
-    Serial.print("aX: "); Serial.print(axG, 3);
-    Serial.print(" | aY: "); Serial.print(ayG, 3);
-    Serial.print(" | aZ: "); Serial.print(azG, 3);
-    Serial.print(" || TriggerCount: "); Serial.println(triggerCount);
+  // -------- Debug Output --------
+  if (now - lastReportTime >= reportInterval) {
+    lastReportTime = now;
+  //  Serial.print("aX: "); Serial.print(axG, 3);
+  //  Serial.print(" | aY: "); Serial.print(ayG, 3);
+  // Serial.print(" | aZ: "); Serial.print(azG, 3);
+  //  Serial.print(" || TriggerCount: "); Serial.println(triggerCount);
   }
 
-  // -------- Braking Detection with Debounce --------
-  if (axG < brakeGThreshold || azG < brakeGThreshold) {
-    triggerCount++;
+  // -------- Debounced braking detection --------
+  if (axG < brakeGThreshold) {
+    if (triggerCount < requiredTriggers) triggerCount++;
   } else {
-    triggerCount = 0;
+    triggerCount = 0; ;
   }
 
   if (!hazardActive && triggerCount >= requiredTriggers) {
-    startHazard(currentTime);
+    startHazard(now);
   }
 
   // -------- Hazard Flashing Logic --------
   if (hazardActive) {
-    if (currentTime - hazardStartTime < hazardDuration) {
-
-      if (currentTime - lastFlashToggle >= flashInterval) {
+    if (now - hazardStartTime < hazardDuration) {
+      if (now - lastFlashToggle >= flashInterval) {
         flashState = !flashState;
-        lastFlashToggle = currentTime;
-        setFlashOutputs(flashState ? HIGH : LOW);
+        lastFlashToggle = now;
+        setFlashOutputs(flashState);
       }
-
     } else {
       setFlashOutputs(LOW);
       hazardActive = false;
-      Serial.println("✅ Hazard Deactivated");
+    //  Serial.println("✅ Hazard Deactivated");
     }
   }
-
-  // No delay – loop runs at max speed
 }
