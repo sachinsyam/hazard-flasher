@@ -9,8 +9,8 @@ const uint8_t rightIndicatorPin = 4;
 const uint8_t onboardLedPin = 13;
 
 // Timing constants
-const float brakeGThreshold = -0.5;
-const uint16_t flashInterval = 80;
+const float brakeGThreshold = -0.6;
+const uint16_t flashInterval = 100;
 const uint16_t hazardDuration = 3000;
 const uint16_t reportInterval = 500;
 
